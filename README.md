@@ -104,46 +104,111 @@ Cross-folder references go one way only: a producer declares an `output`, a
 consumer reads it with `data "terraform_remote_state"`. Nothing references
 another folder's resources directly.
 
-Each solid arrow is a `terraform_remote_state` read, labelled with the outputs
-the consumer actually uses. Every component keeps its own state file in the
-S3 bucket from `global/s3`.
+The architecture is shown twice: first how the Terraform components depend on
+each other, then what those components build in AWS once applied.
+
+### 1. Terraform view: who reads what from whom
+
+How to read it:
+
+- **Boxes** are component folders. Each one is a separate root module with its
+  own state file.
+- **Solid arrow A → B**: B reads A's outputs through `terraform_remote_state`,
+  so **A must be applied before B**. The label says what B does with the data,
+  and the outputs it reads are in [square brackets].
+- **Dotted arrows**: every component stores its state in the bucket from
+  `global/s3`, and the `terraform_remote_state` reads go through that bucket.
+- The numbered groups are the apply order (reverse it to destroy).
 
 ```mermaid
 flowchart LR
-    s3[("global/s3<br/>S3 state bucket<br/>use_lockfile")]
-
-    subgraph foundation["Foundation: apply first, any order"]
-        direction TB
-        network["network<br/>security groups alb + ssh<br/>VPC / subnet / AZ lookups"]
-        sshkey["ssh-key<br/>terraform_data + local-exec<br/>CreateKeyPair via AWS CLI"]
-        mysql[("mysql<br/>aws_db_instance")]
+    subgraph L0["0 · Bootstrap"]
+        s3[("global/s3<br/>S3 bucket that holds<br/>every component's state")]
     end
 
-    subgraph services["Services"]
+    subgraph L1["1 · Foundation: no dependencies, any order"]
         direction TB
-        alb["alb<br/>aws_lb, listener,<br/>target group, rule"]
-        cluster["webserver-cluster<br/>launch template + ASG"]
-        single["webserver-single<br/>aws_instance"]
+        network["network<br/>VPC + subnet lookups<br/>ALB and instance security groups<br/>defines server_port once"]
+        sshkey["ssh-key<br/>EC2 key pair created by<br/>terraform_data + local-exec"]
+        mysql[("mysql<br/>RDS MySQL database")]
     end
 
-    s3 -. "remote backend<br/>one key per folder" .-> foundation
-    s3 -. "remote backend" .-> services
+    subgraph L2["2 · Load balancer"]
+        alb["alb<br/>ALB + listener on server_port<br/>target group + listener rule"]
+    end
 
-    network -- "vpc_id, subnet_ids,<br/>alb_security_group_id,<br/>server_port" --> alb
-    network -- "subnet_ids,<br/>instance_security_group_id,<br/>server_port" --> cluster
-    network -- "instance_security_group_id,<br/>server_port" --> single
-    alb -- "target_group_arn,<br/>alb_url" --> cluster
-    sshkey -- "key_name" --> cluster
-    sshkey -- "key_name, key_path" --> single
-    mysql -- "address, port" --> cluster
-    mysql -- "address, port" --> single
+    subgraph L3["3 · Compute"]
+        direction TB
+        cluster["webserver-cluster<br/>launch template +<br/>Auto Scaling group"]
+        single["webserver-single<br/>one standalone EC2 instance"]
+    end
+
+    s3 -. "state files" .- L1
+    s3 -. "state files" .- L2
+    s3 -. "state files" .- L3
+
+    network -- "places the ALB in the subnets,<br/>attaches the ALB security group,<br/>target group listens on server_port<br/>[vpc_id, subnet_ids,<br/>alb_security_group_id, server_port]" --> alb
+
+    network -- "launches instances in the subnets<br/>with the instance security group;<br/>httpd listens on server_port<br/>[subnet_ids, instance_security_group_id,<br/>server_port]" --> cluster
+
+    network -- "attaches the instance security group;<br/>httpd listens on server_port<br/>[instance_security_group_id, server_port]" --> single
+
+    alb -- "ASG registers its instances<br/>in the ALB target group<br/>[target_group_arn, alb_url]" --> cluster
+
+    sshkey -- "instances launch with the key<br/>[key_name]" --> cluster
+
+    sshkey -- "instance launches with the key;<br/>Terraform SSHes in with the .pem<br/>[key_name, key_path]" --> single
+
+    mysql -- "boot script writes the DB<br/>endpoint into the web page<br/>[address, port]" --> cluster
+
+    mysql -- "boot script writes the DB<br/>endpoint into the web page<br/>[address, port]" --> single
 
     classDef state fill:#7B42BC,stroke:#5C2D91,color:#fff
     classDef base fill:#E8F1FB,stroke:#1F6FEB,color:#0B3D91
+    classDef lb fill:#E6F6EC,stroke:#1A7F37,color:#0F5323
     classDef svc fill:#FFF4E5,stroke:#D97706,color:#7C2D12
     class s3 state
     class network,sshkey,mysql base
-    class alb,cluster,single svc
+    class alb lb
+    class cluster,single svc
+```
+
+### 2. AWS view: what gets built and how traffic flows
+
+Each box is labelled with the component that creates it, so you can match it
+to the Terraform view above.
+
+```mermaid
+flowchart LR
+    client(["Browser<br/>from an allowed CIDR"])
+    admin(["You<br/>from an SSH CIDR"])
+
+    subgraph vpc["Default VPC, eu-north-1"]
+        direction LR
+        lb["Application Load Balancer<br/>listener on server_port<br/>(alb)"]
+        tg["Target group<br/>health check on /<br/>(alb)"]
+        asg["Auto Scaling group<br/>EC2 instances running busybox httpd<br/>(webserver-cluster)"]
+        ec2["Standalone EC2 instance<br/>busybox httpd<br/>(webserver-single)"]
+        db[("RDS MySQL<br/>(mysql)")]
+    end
+
+    client -- "HTTP :server_port<br/>allowed by ALB security group" --> lb
+    lb -- "forwards" --> tg
+    tg -- "routes to healthy instances,<br/>allowed by instance security group<br/>(source: ALB security group only)" --> asg
+    client -- "HTTP :server_port direct<br/>allowed by instance security group" --> ec2
+    admin -- "SSH :22 with the ssh-key .pem" --> asg
+    admin -- "SSH :22 with the ssh-key .pem" --> ec2
+    asg -. "page shows DB endpoint" .-> db
+    ec2 -. "page shows DB endpoint" .-> db
+
+    classDef ext fill:#F6F8FA,stroke:#57606A,color:#24292F
+    classDef lb fill:#E6F6EC,stroke:#1A7F37,color:#0F5323
+    classDef svc fill:#FFF4E5,stroke:#D97706,color:#7C2D12
+    classDef base fill:#E8F1FB,stroke:#1F6FEB,color:#0B3D91
+    class client,admin ext
+    class lb,tg lb
+    class asg,ec2 svc
+    class db base
 ```
 
 <details>
