@@ -43,163 +43,220 @@ removes the manual ordering.
 
 ## Terraform concepts practised
 
-- **Remote state with locking**: S3 backend with native lock files, so a team can share state safely.
-- **State isolation**: one state file per component, so a bad change to one part can't break the rest.
-- **Infrastructure split into components**: seven independent configurations connected only through outputs and `terraform_remote_state`.
-- **Zero-downtime replacement**: `create_before_destroy` on the launch template behind an Auto Scaling group and a load balancer.
-- **Working within IAM limits**: a blocked API call worked around with `terraform_data` and provisioners, with the trade-offs written down ([below](#why-the-ssh-key-uses-provisioners-not-aws_key_pair)).
-- **Reproducible builds**: pinned Terraform and provider versions, committed lock files, no secrets or state in git.
+| Skill | Why it matters | See it in the code |
+|---|---|---|
+| **Remote state with locking** | A team can share state safely, with no two applies at once | [`backends.tf` L2-L8](aws-file-layout/stage/network/backends.tf#L2-L8) |
+| **State isolation** | A bad change to one component can't break the rest | [folder layout](#aws-file-layout-one-state-per-component) |
+| **Component architecture** | Seven independent configurations linked only through outputs and `terraform_remote_state` | [`webserver-cluster/main.tf` L29-L63](aws-file-layout/stage/services/webserver-cluster/main.tf#L29-L63) |
+| **Zero-downtime replacement** | `create_before_destroy` on the launch template behind an Auto Scaling group and a load balancer | [`webserver-cluster/main.tf` L111-L113](aws-file-layout/stage/services/webserver-cluster/main.tf#L111-L113) |
+| **Working within IAM limits** | A blocked API call worked around, with the trade-offs written down | [SSH key section](#why-the-ssh-key-uses-provisioners-not-aws_key_pair) |
+| **Reproducible builds** | Pinned versions, committed lock files, no secrets or state in git | [version pins](aws-file-layout/stage/services/webserver-cluster/main.tf#L11-L20), [`.gitignore`](.gitignore) |
 
 ## Why the SSH key uses provisioners, not `aws_key_pair`
 
-The idiomatic way to give EC2 a key is `aws_key_pair` (often fed by
-`tls_private_key`). That resource can only **upload an existing public key**,
-which calls `ec2:ImportKeyPair`. The IAM policy of the sandbox account this
-lab runs in denies that action, so `terraform apply` failed with
-`UnauthorizedOperation` on `ImportKeyPair`.
+The sandbox account's IAM policy blocks the API call that `aws_key_pair`
+depends on, but allows a different call that creates a key. Terraform has no
+resource for that second call, so this lab makes it through the AWS CLI.
 
-The same policy allows `ec2:CreateKeyPair`, where AWS generates the key pair
-and returns the private key once. The AWS provider has no resource that calls
-CreateKeyPair, so `stage/ssh-key` wraps the AWS CLI in Terraform:
+```mermaid
+%%{init: {"flowchart": {"curve": "basis"}}}%%
+flowchart LR
+    tf("terraform apply")
 
-- A `terraform_data` resource holds the key name, region and local path in
-  `input`. `triggers_replace` recreates the key when the name or region
-  changes.
-- A create-time `local-exec` provisioner runs `aws ec2 create-key-pair`
-  (ed25519) and writes the private key to `~/.ssh/aws/<name>.pem` with mode
-  400.
-- A destroy-time `local-exec` provisioner (`when = destroy`) deletes the key in
-  AWS and the local file. It reads its values through `self.input`, because a
-  destroy-time provisioner may only reference `self`.
-- `key_name` and `key_path` are exported as outputs, so the compute components
-  consume the key through `terraform_remote_state` like any other resource.
+    tf -- "standard way:<br/>aws_key_pair" --> imp("ec2:ImportKeyPair<br/>upload my public key")
+    imp --> deny("❌ UnauthorizedOperation<br/>denied by sandbox IAM")
 
-Trade-offs, and why this is a workaround rather than the default:
+    tf -- "this lab:<br/>terraform_data + local-exec" --> cr("ec2:CreateKeyPair<br/>AWS generates the key")
+    cr --> ok("✅ key pair created<br/>private key returned once")
 
-- HashiCorp documents provisioners as a last resort. Terraform does not model
-  the key pair itself: it cannot detect drift if the key is deleted outside
-  Terraform, and `terraform import` does not apply.
-- Whatever runs `apply` needs the AWS CLI and the same credentials
-  (`AWS_PROFILE`) in its environment.
-- One upside: the private key never enters Terraform state, which it would
-  with `tls_private_key`.
+    classDef entry fill:#F6F8FA,stroke:#57606A,color:#24292F
+    classDef bad fill:#FFEBE9,stroke:#CF222E,color:#82071E
+    classDef good fill:#DAFBE1,stroke:#1A7F37,color:#0F5323
+    class tf entry
+    class imp,deny bad
+    class cr,ok good
+```
 
-If the IAM restriction is lifted, replace the component with `tls_private_key`
-+ `aws_key_pair` (or `aws_key_pair` with a local `.pub`), and keep the same
-output names so no consumer changes.
+| | `aws_key_pair` (standard) | `terraform_data` + `local-exec` (used here) |
+|---|---|---|
+| AWS API call | `ec2:ImportKeyPair` | `ec2:CreateKeyPair` |
+| Allowed by the sandbox IAM policy | ❌ `UnauthorizedOperation` | ✅ |
+| Who generates the key | You (a local `.pub`, or `tls_private_key`) | AWS, which returns the private key once |
+| Private key stored in Terraform state | Yes, with `tls_private_key` | No |
+| Terraform tracks the real key (drift, `import`) | Yes | No |
+| Needs the AWS CLI where `apply` runs | No | Yes |
+
+### How it works
+
+```mermaid
+%%{init: {"flowchart": {"curve": "basis"}}}%%
+flowchart LR
+    subgraph apply["terraform apply"]
+        direction LR
+        s1("1 · terraform_data<br/>stores name, region, path")
+        s2("2 · local-exec<br/>aws ec2 create-key-pair")
+        keypair[("AWS key pair<br/>ed25519")]
+        pem[("~/.ssh/aws/name.pem<br/>chmod 400")]
+        s4("4 · outputs<br/>key_name, key_path")
+        consumers("webserver-cluster<br/>webserver-single")
+    end
+
+    subgraph destroy["terraform destroy"]
+        direction LR
+        s3("3 · local-exec, when = destroy<br/>reads self.input")
+        gone("key pair and .pem<br/>deleted")
+    end
+
+    s1 -- "env vars" --> s2
+    s2 -- "creates" --> keypair
+    s2 -- "saves private key" --> pem
+    s1 -- "output" --> s4
+    s4 -- "terraform_remote_state" --> consumers
+    s1 -. "self.input" .-> s3
+    s3 -- "deletes" --> gone
+
+    classDef step fill:#E8F1FB,stroke:#1F6FEB,color:#0B3D91
+    classDef thing fill:#F6F8FA,stroke:#57606A,color:#24292F
+    classDef del fill:#FFEBE9,stroke:#CF222E,color:#82071E
+    class s1,s2,s4 step
+    class keypair,pem,consumers thing
+    class s3,gone del
+```
+
+| Step | What it does | Code |
+|---|---|---|
+| 1 | `terraform_data` keeps the key name, region and file path in `input`. `triggers_replace` makes a new key if the name or region changes. | [`ssh-key/main.tf` L39-L48](aws-file-layout/stage/ssh-key/main.tf#L39-L48) |
+| 2 | Create-time `local-exec` runs `aws ec2 create-key-pair` (ed25519) and writes the private key to `~/.ssh/aws/<name>.pem` with mode 400. | [`ssh-key/main.tf` L52-L67](aws-file-layout/stage/ssh-key/main.tf#L52-L67) |
+| 3 | Destroy-time `local-exec` deletes the key in AWS and the local file. It reads `self.input`, because a destroy-time provisioner may only reference `self`. | [`ssh-key/main.tf` L70-L78](aws-file-layout/stage/ssh-key/main.tf#L70-L78) |
+| 4 | `key_name` and `key_path` are outputs, read by the web servers through `terraform_remote_state`. | [`ssh-key/outputs.tf`](aws-file-layout/stage/ssh-key/outputs.tf), [cluster L104](aws-file-layout/stage/services/webserver-cluster/main.tf#L104), [single L122](aws-file-layout/stage/services/webserver-single/main.tf#L122) and [L141](aws-file-layout/stage/services/webserver-single/main.tf#L141) |
+
+### Trade-offs
+
+| Trade-off | Impact | Mitigation |
+|---|---|---|
+| HashiCorp calls provisioners a last resort | The key isn't declared as a resource | Kept in its own small component |
+| No drift detection, no `terraform import` | A key deleted outside Terraform goes unnoticed | `terraform apply -replace=terraform_data.key_pair` recreates it |
+| The machine running `apply` needs the AWS CLI and `AWS_PROFILE` | Extra dependency | Listed in [Prerequisites](#prerequisites) |
+| ✅ The private key never enters Terraform state | Safer than `tls_private_key` | – |
+
+**Exit path:** if the IAM restriction is lifted, replace this component with
+`tls_private_key` + `aws_key_pair` and keep the same output names, so no
+consumer changes.
 
 ## Component contracts
 
-Cross-folder references go one way only: a producer declares an `output`, a
-consumer reads it with `data "terraform_remote_state"`. Nothing references
-another folder's resources directly.
-
-The architecture is shown twice: first how the Terraform components depend on
-each other, then what those components build in AWS once applied.
-
 ### 1. Terraform view: who reads what from whom
 
-How to read it:
-
-- **Boxes** are component folders. Each one is a separate root module with its
-  own state file.
-- **Solid arrow A → B**: B reads A's outputs through `terraform_remote_state`,
-  so **A must be applied before B**. The label says what B does with the data,
-  and the outputs it reads are in [square brackets].
-- **Dotted arrows**: every component stores its state in the bucket from
-  `global/s3`, and the `terraform_remote_state` reads go through that bucket.
-- The numbered groups are the apply order (reverse it to destroy).
+- **Boxes** are component folders. Each one is its own root module with its own state, all stored in the `global/s3` bucket.
+- **Arrow A → B** means B reads A's outputs through `terraform_remote_state`, so **A must be applied first**. Each arrow has a letter; the table below explains it.
+- **Arrow colour** shows which component provides the data: blue network, purple ssh-key, teal mysql, green alb.
 
 ```mermaid
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 40, "rankSpacing": 90}}}%%
 flowchart LR
-    subgraph L0["0 · Bootstrap"]
-        s3[("global/s3<br/>S3 bucket that holds<br/>every component's state")]
+    subgraph L0["Apply step 0 · bootstrap"]
+        s3[("global/s3<br/>stores the state of<br/>every component")]
     end
 
-    subgraph L1["1 · Foundation: no dependencies, any order"]
+    subgraph L1["Apply step 1 · any order"]
         direction TB
-        network["network<br/>VPC + subnet lookups<br/>ALB and instance security groups<br/>defines server_port once"]
-        sshkey["ssh-key<br/>EC2 key pair created by<br/>terraform_data + local-exec"]
-        mysql[("mysql<br/>RDS MySQL database")]
+        network("network<br/>VPC lookups + security groups<br/>owns server_port")
+        sshkey("ssh-key<br/>EC2 key pair")
+        mysql[("mysql<br/>RDS MySQL")]
     end
 
-    subgraph L2["2 · Load balancer"]
-        alb["alb<br/>ALB + listener on server_port<br/>target group + listener rule"]
+    subgraph L2["Apply step 2"]
+        alb("alb<br/>load balancer + target group")
     end
 
-    subgraph L3["3 · Compute"]
+    subgraph L3["Apply step 3"]
         direction TB
-        cluster["webserver-cluster<br/>launch template +<br/>Auto Scaling group"]
-        single["webserver-single<br/>one standalone EC2 instance"]
+        cluster("webserver-cluster<br/>Auto Scaling group")
+        single("webserver-single<br/>one EC2 instance")
     end
 
-    s3 -. "state files" .- L1
-    s3 -. "state files" .- L2
-    s3 -. "state files" .- L3
+    network -- "A · subnets + ALB SG" --> alb
+    network -- "B · subnets + instance SG" --> cluster
+    network -- "C · instance SG + port" --> single
+    alb -- "D · target group" --> cluster
+    sshkey -- "E · key name" --> cluster
+    sshkey -- "F · key name + .pem" --> single
+    mysql -- "G · DB address" --> cluster
+    mysql -- "H · DB address" --> single
 
-    network -- "places the ALB in the subnets,<br/>attaches the ALB security group,<br/>target group listens on server_port<br/>[vpc_id, subnet_ids,<br/>alb_security_group_id, server_port]" --> alb
-
-    network -- "launches instances in the subnets<br/>with the instance security group;<br/>httpd listens on server_port<br/>[subnet_ids, instance_security_group_id,<br/>server_port]" --> cluster
-
-    network -- "attaches the instance security group;<br/>httpd listens on server_port<br/>[instance_security_group_id, server_port]" --> single
-
-    alb -- "ASG registers its instances<br/>in the ALB target group<br/>[target_group_arn, alb_url]" --> cluster
-
-    sshkey -- "instances launch with the key<br/>[key_name]" --> cluster
-
-    sshkey -- "instance launches with the key;<br/>Terraform SSHes in with the .pem<br/>[key_name, key_path]" --> single
-
-    mysql -- "boot script writes the DB<br/>endpoint into the web page<br/>[address, port]" --> cluster
-
-    mysql -- "boot script writes the DB<br/>endpoint into the web page<br/>[address, port]" --> single
+    linkStyle 0,1,2 stroke:#1F6FEB,stroke-width:2px
+    linkStyle 3 stroke:#1A7F37,stroke-width:2px
+    linkStyle 4,5 stroke:#8250DF,stroke-width:2px
+    linkStyle 6,7 stroke:#0E7C86,stroke-width:2px
 
     classDef state fill:#7B42BC,stroke:#5C2D91,color:#fff
     classDef base fill:#E8F1FB,stroke:#1F6FEB,color:#0B3D91
-    classDef lb fill:#E6F6EC,stroke:#1A7F37,color:#0F5323
+    classDef lbc fill:#E6F6EC,stroke:#1A7F37,color:#0F5323
     classDef svc fill:#FFF4E5,stroke:#D97706,color:#7C2D12
     class s3 state
     class network,sshkey,mysql base
-    class alb lb
+    class alb lbc
     class cluster,single svc
 ```
 
+| Arrow | From → to | What the consumer does with it | Outputs read |
+|---|---|---|---|
+| A | network → alb | Places the ALB in the subnets with the ALB security group; target group on `server_port` | `vpc_id`, `subnet_ids`, `alb_security_group_id`, `server_port` |
+| B | network → webserver-cluster | Launches instances in the subnets with the instance security group; httpd on `server_port` | `subnet_ids`, `instance_security_group_id`, `server_port` |
+| C | network → webserver-single | Attaches the instance security group; httpd on `server_port` | `instance_security_group_id`, `server_port` |
+| D | alb → webserver-cluster | The Auto Scaling group registers its instances in the target group | `target_group_arn`, `alb_url` |
+| E | ssh-key → webserver-cluster | Instances launch with the key pair | `key_name` |
+| F | ssh-key → webserver-single | Instance launches with the key; Terraform SSHes in with the `.pem` | `key_name`, `key_path` |
+| G | mysql → webserver-cluster | Boot script prints the DB address on the web page | `address`, `port` |
+| H | mysql → webserver-single | Boot script prints the DB address on the web page | `address`, `port` |
+
 ### 2. AWS view: what gets built and how traffic flows
 
-Each box is labelled with the component that creates it, so you can match it
-to the Terraform view above.
+Each box names the component that builds it.
 
 ```mermaid
+%%{init: {"flowchart": {"curve": "basis", "nodeSpacing": 40, "rankSpacing": 70}}}%%
 flowchart LR
-    client(["Browser<br/>from an allowed CIDR"])
-    admin(["You<br/>from an SSH CIDR"])
+    client(["Browser<br/>allowed CIDR"])
+    admin(["You<br/>SSH CIDR"])
 
-    subgraph vpc["Default VPC, eu-north-1"]
+    subgraph vpc["Default VPC · eu-north-1"]
         direction LR
-        lb["Application Load Balancer<br/>listener on server_port<br/>(alb)"]
-        tg["Target group<br/>health check on /<br/>(alb)"]
-        asg["Auto Scaling group<br/>EC2 instances running busybox httpd<br/>(webserver-cluster)"]
-        ec2["Standalone EC2 instance<br/>busybox httpd<br/>(webserver-single)"]
-        db[("RDS MySQL<br/>(mysql)")]
+        lb("Application Load Balancer<br/>built by: alb")
+        tg("Target group<br/>built by: alb")
+        asg("Auto Scaling group<br/>built by: webserver-cluster")
+        ec2("Standalone EC2<br/>built by: webserver-single")
+        db[("RDS MySQL<br/>built by: mysql")]
     end
 
-    client -- "HTTP :server_port<br/>allowed by ALB security group" --> lb
-    lb -- "forwards" --> tg
-    tg -- "routes to healthy instances,<br/>allowed by instance security group<br/>(source: ALB security group only)" --> asg
-    client -- "HTTP :server_port direct<br/>allowed by instance security group" --> ec2
-    admin -- "SSH :22 with the ssh-key .pem" --> asg
-    admin -- "SSH :22 with the ssh-key .pem" --> ec2
-    asg -. "page shows DB endpoint" .-> db
-    ec2 -. "page shows DB endpoint" .-> db
+    client -- "1 · HTTP :server_port" --> lb
+    lb -- "2 · forward" --> tg
+    tg -- "3 · healthy instances only" --> asg
+    admin -- "SSH :22 + .pem" --> asg
+    admin -- "SSH :22 + .pem" --> ec2
+    asg -. "DB address printed on page" .-> db
+    ec2 -. "DB address printed on page" .-> db
+
+    linkStyle 0,1,2 stroke:#1A7F37,stroke-width:2px
+    linkStyle 3,4 stroke:#8250DF,stroke-width:2px
 
     classDef ext fill:#F6F8FA,stroke:#57606A,color:#24292F
-    classDef lb fill:#E6F6EC,stroke:#1A7F37,color:#0F5323
+    classDef lbc fill:#E6F6EC,stroke:#1A7F37,color:#0F5323
     classDef svc fill:#FFF4E5,stroke:#D97706,color:#7C2D12
     classDef base fill:#E8F1FB,stroke:#1F6FEB,color:#0B3D91
     class client,admin ext
-    class lb,tg lb
+    class lb,tg lbc
     class asg,ec2 svc
     class db base
 ```
+
+| Hop | Allowed by |
+|---|---|
+| 1 · Browser → load balancer | ALB security group: `server_port` from the allowed CIDRs |
+| 2 · Load balancer → target group | Internal to the ALB (listener rule) |
+| 3 · Target group → instances | Instance security group: `server_port` from the ALB security group only; the health check on `/` decides which instances get traffic |
+| SSH → instances | Instance security group: port 22 from the SSH CIDRs, using the key from ssh-key |
+| Dotted · instances → RDS | No connection is made: the boot script only writes the DB address and port into the page |
 
 <details>
 <summary>Full list of outputs per component</summary>
