@@ -43,22 +43,12 @@ removes the manual ordering.
 
 ## Terraform concepts practised
 
-| TA-004 area | Where it shows up |
-|---|---|
-| Remote state, S3 backend | every `backends.tf`; `global/s3` bootstraps the bucket |
-| State locking | `use_lockfile = true` (native S3 lock file, no DynamoDB table) |
-| Moving state between backends | `terraform init -migrate-state` in `global/s3` |
-| State isolation, blast radius | one root module and one state key per folder |
-| Reading another configuration's outputs | `data "terraform_remote_state"` in alb and both webservers |
-| Outputs as a contract | each folder's `outputs.tf` (table below) |
-| Input variables, `.tfvars`, validation, `sensitive` | `network/terraform.tfvars`, `alb/var.tf` validation, `mysql` `db_password` |
-| Data sources | default VPC/subnets, AMI lookup, `aws_caller_identity` |
-| Built-in functions | `templatefile`, `base64encode`, `pathexpand` |
-| Resource lifecycle | `create_before_destroy`, `replace_triggered_by` |
-| `terraform_data`, `triggers_replace` | ssh-key, webserver-single |
-| Provisioners (`local-exec`, `file`, `remote-exec`, destroy-time) | ssh-key, webserver-single |
-| Version constraints, dependency lock file | `required_version`, `required_providers`, committed `.terraform.lock.hcl` |
-| Core workflow | `init`, `plan -out`, `apply`, `output -raw`, `destroy` |
+- **Remote state with locking**: S3 backend with native lock files, so a team can share state safely.
+- **State isolation**: one state file per component, so a bad change to one part can't break the rest.
+- **Infrastructure split into components**: seven independent configurations connected only through outputs and `terraform_remote_state`.
+- **Zero-downtime replacement**: `create_before_destroy` on the launch template behind an Auto Scaling group and a load balancer.
+- **Working within IAM limits**: a blocked API call worked around with `terraform_data` and provisioners, with the trade-offs written down ([below](#why-the-ssh-key-uses-provisioners-not-aws_key_pair)).
+- **Reproducible builds**: pinned Terraform and provider versions, committed lock files, no secrets or state in git.
 
 ## Why the SSH key uses provisioners, not `aws_key_pair`
 
