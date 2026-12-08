@@ -1,17 +1,23 @@
-# File-layout isolation lab: one state per component
+# terraform-aws-labs
 
 Hands-on practice toward the **HashiCorp Certified: Terraform Associate
 (TA-004)** exam. The subject is Terraform itself: state, backends, root
 modules, data flow between configurations, provisioners and the CLI workflow.
 AWS is only the provider used to exercise them.
 
-This tree isolates state **per component folder**, before modules are
-introduced. It is independent of `../aws`, an earlier lab that isolates
-environments with workspaces and partial backend configs.
+| Lab | What it practises |
+|---|---|
+| [`aws/`](aws/) | One root module, environments isolated with workspaces and partial backend configs (`backends/*.hcl`, `envs/*.tfvars`) |
+| [`aws-file-layout/`](aws-file-layout/) | State isolated **per component folder**, each its own root module, wired together with `terraform_remote_state` |
 
-**Milestone (tag `v0.1.0-file-layout`):** every component below has been
-deployed and tested successfully. Next step: extract the duplicated
-code into reusable modules.
+The rest of this README covers `aws-file-layout/`. Paths below are relative to
+that folder.
+
+**Milestone (tag `v0.1.0-file-layout`):** every component has been deployed
+and tested successfully. Next step: extract the duplicated code into reusable
+modules.
+
+## aws-file-layout: one state per component
 
 ```
 aws-file-layout/
@@ -124,6 +130,8 @@ so every consumer reads the same value instead of repeating it.
 ## Deploy order
 
 ```bash
+cd aws-file-layout
+
 # 1. state bucket (already done; see the chicken-and-egg note in global/s3/main.tf)
 cd global/s3 && terraform init && terraform apply
 
@@ -143,7 +151,7 @@ cd ../webserver-single   && terraform init && terraform apply
 Test:
 
 ```bash
-cd stage/services/alb              && curl "$(terraform output -raw alb_url)"
+cd aws-file-layout/stage/services/alb              && curl "$(terraform output -raw alb_url)"
 cd ../webserver-single             && curl "$(terraform output -raw web_url)"
 ```
 
@@ -159,7 +167,7 @@ state file it reads is empty. Apply the upstream first.
 Reverse order. Each state file must be gone before the bucket can be removed.
 
 ```bash
-cd stage/services/webserver-single  && terraform destroy
+cd aws-file-layout/stage/services/webserver-single  && terraform destroy
 cd ../webserver-cluster             && terraform destroy
 cd ../alb                           && terraform destroy
 cd ../../data-stores/mysql          && terraform destroy   # final snapshot unless skip_final_snapshot = true
