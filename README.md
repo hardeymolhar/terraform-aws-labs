@@ -104,15 +104,62 @@ Cross-folder references go one way only: a producer declares an `output`, a
 consumer reads it with `data "terraform_remote_state"`. Nothing references
 another folder's resources directly.
 
-| Component | Owns | Reads from | Exports |
-|---|---|---|---|
-| global/s3 | state bucket | – | s3_bucket_name, s3_bucket_arn, region |
-| network | security groups `alb`, `ssh`; VPC/subnet/AZ lookups | – | vpc_id, subnet_ids, availability_zones, alb_security_group_id, instance_security_group_id, server_port |
-| ssh-key | `terraform_data.key_pair` (CreateKeyPair via CLI) | – | key_name, key_path |
-| mysql | `aws_db_instance` | – | address, port, host, db_instance_endpoint |
-| alb | `aws_lb`, listener, target group, listener rule | network | alb_dns_name, alb_url, target_group_arn, listener_arn |
-| webserver-cluster | launch template, ASG, AMI lookup | network, ssh-key, alb, mysql | asg_name, alb_url |
-| webserver-single | `aws_instance`, AMI lookup | network, ssh-key, mysql | public_ip, web_url, ssh_command |
+Each solid arrow is a `terraform_remote_state` read, labelled with the outputs
+the consumer actually uses. Every component keeps its own state file in the
+S3 bucket from `global/s3`.
+
+```mermaid
+flowchart LR
+    s3[("global/s3<br/>S3 state bucket<br/>use_lockfile")]
+
+    subgraph foundation["Foundation: apply first, any order"]
+        direction TB
+        network["network<br/>security groups alb + ssh<br/>VPC / subnet / AZ lookups"]
+        sshkey["ssh-key<br/>terraform_data + local-exec<br/>CreateKeyPair via AWS CLI"]
+        mysql[("mysql<br/>aws_db_instance")]
+    end
+
+    subgraph services["Services"]
+        direction TB
+        alb["alb<br/>aws_lb, listener,<br/>target group, rule"]
+        cluster["webserver-cluster<br/>launch template + ASG"]
+        single["webserver-single<br/>aws_instance"]
+    end
+
+    s3 -. "remote backend<br/>one key per folder" .-> foundation
+    s3 -. "remote backend" .-> services
+
+    network -- "vpc_id, subnet_ids,<br/>alb_security_group_id,<br/>server_port" --> alb
+    network -- "subnet_ids,<br/>instance_security_group_id,<br/>server_port" --> cluster
+    network -- "instance_security_group_id,<br/>server_port" --> single
+    alb -- "target_group_arn,<br/>alb_url" --> cluster
+    sshkey -- "key_name" --> cluster
+    sshkey -- "key_name, key_path" --> single
+    mysql -- "address, port" --> cluster
+    mysql -- "address, port" --> single
+
+    classDef state fill:#7B42BC,stroke:#5C2D91,color:#fff
+    classDef base fill:#E8F1FB,stroke:#1F6FEB,color:#0B3D91
+    classDef svc fill:#FFF4E5,stroke:#D97706,color:#7C2D12
+    class s3 state
+    class network,sshkey,mysql base
+    class alb,cluster,single svc
+```
+
+<details>
+<summary>Full list of outputs per component</summary>
+
+| Component | Reads from | Exports |
+|---|---|---|
+| global/s3 | – | s3_bucket_name, s3_bucket_arn, region |
+| network | – | vpc_id, subnet_ids, availability_zones, alb_security_group_id, instance_security_group_id, server_port |
+| ssh-key | – | key_name, key_path |
+| mysql | – | address, port, host, db_instance_endpoint |
+| alb | network | alb_dns_name, alb_url, target_group_arn, listener_arn |
+| webserver-cluster | network, ssh-key, alb, mysql | asg_name, alb_url |
+| webserver-single | network, ssh-key, mysql | public_ip, web_url, ssh_command |
+
+</details>
 
 `server_port` is needed by the security groups, the listener and target
 group, and the boot script. It is set once in `network/var.tf` and exported,
