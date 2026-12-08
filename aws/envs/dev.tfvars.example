@@ -1,0 +1,37 @@
+# Dev environment. Copy to dev.tfvars and fill in your values.
+# Not loaded automatically: pass it with -var-file, e.g.
+#   terraform init -reconfigure -backend-config=backends/dev.hcl
+#   terraform plan  -var-file=envs/dev.tfvars
+#   terraform apply -var-file=envs/dev.tfvars
+
+aws_region = "us-east-1"
+
+aws_region_2 = "us-east-2"
+
+ssh_public_key_path = "~/.ssh/aws/aws-lab-key.pub"
+
+# Replace with your own egress CIDRs
+ssh_allowed_cidrs = [
+  "203.0.113.0/24",
+  "198.51.100.0/24",
+]
+
+server_port = 8080
+
+feature_flags = {
+  deploy = true
+}
+
+# Resource names. Every name differs from lab's, so dev and lab can run side
+# by side in the same account and region without clashing.
+key_pair_name_prefix         = "aws-dev-key"
+alb_security_group_name      = "busybox-alb-dev"
+instance_security_group_name = "allow-ssh-dev"
+instance_name                = "Emmanuel AWSInstance dev"
+launch_template_name_prefix  = "busybox-web-dev"
+asg_name_prefix              = "busybox-web-asg-dev"
+asg_instance_name            = "terraform-asg-example-dev"
+state_bucket_name_prefix     = "emma-tfstate-dev"
+lock_table_name              = "terraform-locks-dev"
+alb_name                     = "busybox-web-lb-dev"
+target_group_name            = "busybox-web-tg-dev"

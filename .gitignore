@@ -1,0 +1,19 @@
+# Terraform working dirs, state and plans (state can hold secrets)
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+tfplan.json
+plan.txt
+crash.log
+crash.*.log
+
+# Real variable values (IP ranges). Commit *.tfvars.example instead.
+*.tfvars
+!*.tfvars.example
+
+# Keys and OS noise
+*.pem
+.DS_Store
+.terraform.lock.hcl.5.0

@@ -1,0 +1,13 @@
+# stage/network/terraform.tfvars
+# Loaded automatically by terraform plan/apply in this folder.
+
+# Copy to terraform.tfvars and replace the documentation CIDRs below with
+# your own egress range (curl -s https://checkip.amazonaws.com).
+ssh_allowed_cidrs = [
+  "203.0.113.0/24",
+]
+
+# SSH only (port 22). Not opened for httpd or the ALB.
+ssh_extra_cidrs = [
+  "198.51.100.10/32",
+]

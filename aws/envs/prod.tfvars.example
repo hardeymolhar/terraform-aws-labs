@@ -1,0 +1,35 @@
+# Lab environment. Copy to prod.tfvars and fill in your values.
+# Not loaded automatically: pass it with -var-file, e.g.
+#   terraform init -reconfigure -backend-config=backends/lab.hcl
+#   terraform plan  -var-file=envs/lab.tfvars
+#   terraform apply -var-file=envs/lab.tfvars
+
+aws_region = "us-east-1"
+
+ssh_public_key_path = "~/.ssh/aws/aws-lab-key.pub"
+
+# Replace with your own egress CIDRs
+ssh_allowed_cidrs = [
+  "203.0.113.0/24",
+  "198.51.100.0/24",
+]
+
+server_port = 8080
+
+feature_flags = {
+  deploy = true
+}
+
+# Resource names. These match the names lab already uses, so switching to
+# variables doesn't rename (and replace) anything in the lab state.
+key_pair_name_prefix         = "aws-lab-key"
+alb_security_group_name      = "busybox-alb-prod"
+instance_security_group_name = "allow-ssh-prod"
+instance_name                = "Emmanuel AWSInstance-prod"
+launch_template_name_prefix  = "busybox-web-prod"
+asg_name_prefix              = "busybox-web-asg-prod"
+asg_instance_name            = "terraform-asg-example-prod"
+state_bucket_name_prefix     = "emma-tfstate-prod"
+lock_table_name              = "terraform-locks-prod"
+alb_name                     = "busybox-web-lb-prod"
+target_group_name            = "busybox-web-tg-prod"
