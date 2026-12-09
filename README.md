@@ -37,7 +37,7 @@ technical details.
 
 | Skill | What it means | Code |
 |---|---|---|
-| **Shared, locked state** | Several people can work on it without overwriting each other | [`backends.tf`](component-architecture/stage/network/backends.tf#L2-L8) |
+| **Shared, locked state** | Several people can work on it without overwriting each other | [`backends.tf`](component-architecture/stage/network/backends.tf#L2-L8), [proof: a second run is blocked](component-architecture/README.md#why-state-locking-needs-no-dynamodb-table) |
 | **Separated parts** | A mistake in one part can't take down the rest | [component layout](component-architecture/README.md#overview) |
 | **Clear connections** | Parts share only the details they need, like a contract | [`webserver-cluster/main.tf`](component-architecture/stage/services/webserver-cluster/main.tf#L29-L63) |
 | **No-downtime updates** | New servers start before old ones stop | [`webserver-cluster/main.tf`](component-architecture/stage/services/webserver-cluster/main.tf#L111-L113) |

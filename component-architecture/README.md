@@ -33,6 +33,12 @@ component-architecture/
         └── webserver-single/     one standalone EC2 instance
 ```
 
+**Proof it works:** after deploying, the state bucket holds one state file per
+component, stored under its folder path (plus a `.tflock` file while a run
+holds the lock: [see it block a second run](#why-state-locking-needs-no-dynamodb-table)).
+
+![AWS S3 console: the state bucket holds a separate terraform.tfstate under global/s3, stage/network, stage/ssh-key and stage/services/webserver-single](../docs/images/s3-state-per-component.gif)
+
 **The trade-off:** a bad change can only break one component, but Terraform
 no longer knows the order between them. You apply them in the order shown
 below. Modules will remove the duplication; Terragrunt could automate the order.
@@ -189,7 +195,7 @@ cd component-architecture/stage/services/alb  && curl "$(terraform output -raw a
 cd ../webserver-single                        && curl "$(terraform output -raw web_url)"
 ```
 
-Instances need a minute or two to start busybox and pass the health check.
+Instances need a minute or two to start their web server and pass the health check.
 Until then the load balancer returns 404 and the instance URL times out.
 
 > [!NOTE]
@@ -218,6 +224,38 @@ terraform init -migrate-state && terraform destroy
 ---
 
 ## Design decisions
+
+### Why state locking needs no DynamoDB table
+
+Two Terraform runs that write the same state at the same time can corrupt it.
+The usual fix is a DynamoDB lock table, which is one more resource to create,
+pay for and tear down.
+
+Instead, each backend sets `use_lockfile = true` ([`backends.tf`](stage/network/backends.tf#L7)).
+Terraform 1.10+ then takes the lock by writing a `.tflock` object next to the
+state, and S3 only accepts that write if no lock exists yet.
+
+**Proof it works:** top, `terraform destroy` is running and holds the lock.
+Bottom, a second `terraform plan` on the same component is refused (S3 returns
+`412 PreconditionFailed`), and Terraform reports who holds the lock and why.
+
+![Terminal: terraform destroy is still running on stage/network; a second terraform plan fails with "Error acquiring the state lock", showing the lock ID, the state path, Operation OperationTypeApply and who holds it](../docs/images/state-lock-poc.gif)
+
+For whoever runs the code, a clash fails fast with a clear message instead of
+silently overwriting someone's changes, and there is no lock table to
+bootstrap before the first `apply`. This is HashiCorp's documented S3 locking
+method; the DynamoDB option is deprecated.
+
+**Trade-offs**
+
+| Trade-off | Impact | Mitigation |
+|---|---|---|
+| Needs Terraform 1.10 or later | Older CLIs can't take the lock | `required_version = "~> 1.12"` in every component ([example](stage/network/main.tf#L14)) |
+| A crashed run can leave its lock behind | Everyone else is blocked on that component | `terraform force-unlock <ID>`, using the ID from the error |
+| ✅ No DynamoDB table | Nothing extra to create, pay for or destroy | – |
+
+**Exit path:** if state moves to HCP Terraform, locking is built in and the
+`backend "s3"` block, including `use_lockfile`, is replaced by a `cloud` block.
 
 ### Why the SSH key uses provisioners
 
@@ -284,9 +322,9 @@ flowchart LR
 
 ### Other deliberate choices
 
-- **No DynamoDB lock table.** Terraform 1.10+ locks with a `.tflock` object in S3 (`use_lockfile = true`).
 - **Both security groups live in network.** The instance group's rule references the ALB group, and two compute components share the instance group.
 - **`server_port` is defined once** in `network/var.tf` and exported, so the security groups, listener, target group and boot script all read the same value.
 - **`t3.micro`, not `t2.micro`.** t2 is not offered in eu-north-1.
 - **The ALB listens on `server_port`, not 80**, so one variable drives the whole request path.
-- **`user-data.sh` is duplicated** in both web server components. Removing that duplication is the job of the modules step.
+- **The cluster serves the page with python3, the single instance with busybox.** busybox.net doesn't answer AWS addresses, so Terraform copies busybox to the single instance over SSH. Auto Scaling launches servers when Terraform isn't running, so the cluster uses python3, which ships with Amazon Linux 2023 ([`user-data.sh`](stage/services/webserver-cluster/user-data.sh)). Evidence: with busybox, the cluster's servers never started, failed every health check and were replaced in a loop. If busybox is hosted where instances can download it (for example S3), both can use it again.
+- **The page in `user-data.sh` is duplicated** in both web server components. Removing that duplication is the job of the modules step.

@@ -16,4 +16,7 @@ crash.*.log
 # Keys and OS noise
 *.pem
 .DS_Store
+
+# Source screen recordings (only the rendered GIFs are committed)
+*.mov
 .terraform.lock.hcl.5.0
