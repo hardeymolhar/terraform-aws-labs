@@ -13,8 +13,9 @@ variable "server_port" {
 }
 
 variable "ssh_allowed_cidrs" {
-  description = "CIDRs allowed to SSH in and to reach httpd directly. Set in terraform.tfvars."
+  description = "Extra fixed CIDRs allowed to SSH in and to reach httpd directly. The public IP of the machine running Terraform is added automatically."
   type        = list(string)
+  default     = []
 }
 
 variable "ssh_extra_cidrs" {

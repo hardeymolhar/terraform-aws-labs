@@ -2,31 +2,23 @@
 
 set -euxo pipefail
 
-# 1. Wait for Terraform to push busybox over SSH (up to 10 minutes).
-#    busybox.net does not answer AWS addresses, so Terraform downloads it on
-#    the Mac and copies it here. It arrives after this script has started.
-for i in $(seq 1 120); do
-  [ -s /tmp/busybox ] && break
-  sleep 5
-done
+# The Auto Scaling group launches and replaces instances on its own, when
+# Terraform is not running, so this script must not wait for anything pushed
+# from the Mac (webserver-single does that for busybox). It uses python3,
+# which ships with Amazon Linux 2023, so every new instance serves on boot.
 
-# Running as root, so no sudo. Fails (and set -e stops the script) if the
-# file never arrived.
-install -m 755 /tmp/busybox /usr/local/bin/busybox
-
-# 2. Create the web server directory
+# 1. Create the web server directory
 mkdir -p /var/www
 cd /var/www
 
-# 3. Create the HTML page
-cat > index.html <<EOF
+# 2. Create the HTML page
+cat > index.html <<HTML
 <h1>Hello, World</h1>
 <p>DB address: ${db_address}</p>
 <p>DB port: ${db_port}</p>
-EOF
+HTML
 
-# 4. Start the BusyBox HTTP server in the background
-nohup /usr/local/bin/busybox httpd \
-    -f \
-    -p "${server_port}" \
-    > /var/log/busybox-httpd.log 2>&1 &
+# 3. Start the web server in the background
+nohup python3 -m http.server "${server_port}" \
+    --directory /var/www \
+    > /var/log/httpd.log 2>&1 &

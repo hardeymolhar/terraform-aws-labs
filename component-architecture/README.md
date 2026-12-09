@@ -9,7 +9,7 @@ state, connected only through outputs.**
 > **Milestone `v0.1.0-file-layout`:** every component is deployed and tested.
 > Next step: refactor the duplicated code into reusable modules.
 
-**Contents:** [Overview](#overview) · [Architecture](#architecture) · [Quick start](#quick-start) · [Teardown](#teardown) · [Design decisions](#design-decisions)
+**Contents:** [Overview](#overview) · [Architecture](#architecture) · [Quick start](#quick-start) · [Teardown](#teardown) · [Design decisions](#design-decisions) · [Lessons learnt](#lessons-learnt)
 
 ---
 
@@ -327,5 +327,53 @@ flowchart LR
 - **`server_port` is defined once** in `network/var.tf` and exported, so the security groups, listener, target group and boot script all read the same value.
 - **`t3.micro`, not `t2.micro`.** t2 is not offered in eu-north-1.
 - **The ALB listens on `server_port`, not 80**, so one variable drives the whole request path.
-- **The cluster serves the page with python3, the single instance with busybox.** busybox.net doesn't answer AWS addresses, so Terraform copies busybox to the single instance over SSH. Auto Scaling launches servers when Terraform isn't running, so the cluster uses python3, which ships with Amazon Linux 2023 ([`user-data.sh`](stage/services/webserver-cluster/user-data.sh)). Evidence: with busybox, the cluster's servers never started, failed every health check and were replaced in a loop. If busybox is hosted where instances can download it (for example S3), both can use it again.
+- **The cluster serves the page with python3, the single instance with busybox.** busybox.net doesn't answer AWS addresses, so Terraform copies busybox to the single instance over SSH. Auto Scaling launches servers when Terraform isn't running, so the cluster uses python3, which ships with Amazon Linux 2023 ([`user-data.sh`](stage/services/webserver-cluster/user-data.sh)). See [Lessons learnt](#lessons-learnt). If busybox is hosted where instances can download it (for example S3), both can use it again.
 - **The page in `user-data.sh` is duplicated** in both web server components. Removing that duplication is the job of the modules step.
+
+---
+
+## Lessons learnt
+
+What broke while building this lab, and how I fixed it.
+
+**The load balancer returned 502.** The cluster's servers never started a web
+server, so they failed every health check and Auto Scaling replaced them in a loop.
+
+**Why:** the boot script waited for busybox to be copied in over SSH. Nothing in
+this component copies it, and Auto Scaling launches servers when Terraform isn't
+running, so the file never arrived.
+
+**What I tried:** I kept getting busybox onto the servers by hand, but every
+replacement server started without it, so the failure kept coming back. That
+pushed me to look for a web server already on the image. python3 ships with
+Amazon Linux 2023: it would have saved the manual installs had I known earlier.
+
+Before ([`user-data.sh`](https://github.com/hardeymolhar/terraform-aws-labs/blob/e0aa0b1/component-architecture/stage/services/webserver-cluster/user-data.sh#L5-L32)):
+
+```bash
+# Wait for Terraform to push busybox over SSH (up to 10 minutes)
+for i in $(seq 1 120); do
+  [ -s /tmp/busybox ] && break
+  sleep 5
+done
+install -m 755 /tmp/busybox /usr/local/bin/busybox   # fails: the file never arrives
+...
+nohup /usr/local/bin/busybox httpd -f -p "${server_port}" ... &
+```
+
+After ([`user-data.sh`](stage/services/webserver-cluster/user-data.sh#L22-L24)):
+
+```bash
+# python3 ships with Amazon Linux 2023: nothing to download or push
+nohup python3 -m http.server "${server_port}" --directory /var/www ... &
+```
+
+**Result:** new servers serve the page as soon as they boot. An instance refresh
+replaced the broken ones, and both targets are healthy:
+
+```console
+$ curl http://<alb_dns_name>:8080
+<h1>Hello, World</h1>
+<p>DB address: mydbinstance.cf48mgs20rsd.eu-north-1.rds.amazonaws.com</p>
+<p>DB port: 3306</p>
+```

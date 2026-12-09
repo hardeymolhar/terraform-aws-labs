@@ -13,6 +13,9 @@ engineers.
 - Never reference or credit *Terraform: Up & Running*, its author or "the book".
   This is the owner's own work.
 - Never claim more than was done: say "deployed and tested", not "production".
+- **Docs are a walkthrough: what I built, what broke, and how I fixed it.**
+  Apply this to new or changed sections going forward. Don't rewrite existing
+  READMEs just to fit it.
 
 ## Layout
 

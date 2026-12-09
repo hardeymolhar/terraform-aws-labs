@@ -82,8 +82,8 @@ data "aws_ami" "al2023" {
 locals {
   server_port = data.terraform_remote_state.network.outputs.server_port
 
-  # Same script as webserver-single/user-data.sh. Duplicated on purpose:
-  # without modules, each component is self-contained.
+  # Same page as webserver-single/user-data.sh, but served by python3 instead
+  # of busybox: instances the ASG launches later get no file pushed by Terraform.
   user_data = templatefile("${path.module}/user-data.sh", {
     server_port = local.server_port
     db_address  = data.terraform_remote_state.mysql.outputs.address

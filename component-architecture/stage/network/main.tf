@@ -18,6 +18,10 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.0"
     }
+    http = {
+      source  = "hashicorp/http"
+      version = "~> 3.4"
+    }
   }
 }
 
@@ -44,6 +48,30 @@ data "aws_availability_zones" "available" {
   state = "available"
 }
 
+# Public IP of the machine running Terraform, read on every plan. The ISP
+# rotates egress IPs, so a hard-coded CIDR goes stale between deployments.
+data "http" "client_ip" {
+  url = "https://api.ipify.org"
+
+  lifecycle {
+    postcondition {
+      condition     = self.status_code == 200 && can(cidrhost("${chomp(self.response_body)}/32", 0))
+      error_message = "Could not read this machine's public IPv4 address from api.ipify.org."
+    }
+  }
+}
+
+locals {
+  client_cidr = "${chomp(data.http.client_ip.response_body)}/32"
+
+  # Detected IP plus any fixed CIDRs from terraform.tfvars.
+  allowed_cidrs = distinct(concat(var.ssh_allowed_cidrs, [local.client_cidr]))
+
+  # SSH-only CIDRs, minus any already allowed above: AWS rejects a duplicate
+  # rule (InvalidPermission.Duplicate), e.g. when the detected IP is also listed.
+  ssh_only_cidrs = sort(tolist(setsubtract(var.ssh_extra_cidrs, local.allowed_cidrs)))
+}
+
 # ---------------------------------------------------------------------------
 # Security groups
 # ---------------------------------------------------------------------------
@@ -59,7 +87,7 @@ resource "aws_security_group" "alb" {
     from_port   = var.server_port
     to_port     = var.server_port
     protocol    = "tcp"
-    cidr_blocks = var.ssh_allowed_cidrs # or ["0.0.0.0/0"] for public
+    cidr_blocks = local.allowed_cidrs # or ["0.0.0.0/0"] for public
   }
 
   egress {
@@ -82,15 +110,19 @@ resource "aws_security_group" "ssh" {
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = var.ssh_allowed_cidrs
+    cidr_blocks = local.allowed_cidrs
   }
 
-  ingress {
-    description = "SSH from individual hosts"
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = var.ssh_extra_cidrs
+  # Only created when there is at least one SSH-only CIDR left.
+  dynamic "ingress" {
+    for_each = length(local.ssh_only_cidrs) > 0 ? [1] : []
+    content {
+      description = "SSH from individual hosts"
+      from_port   = 22
+      to_port     = 22
+      protocol    = "tcp"
+      cidr_blocks = local.ssh_only_cidrs
+    }
   }
 
   ingress {
@@ -106,7 +138,7 @@ resource "aws_security_group" "ssh" {
     from_port   = var.server_port
     to_port     = var.server_port
     protocol    = "tcp"
-    cidr_blocks = var.ssh_allowed_cidrs
+    cidr_blocks = local.allowed_cidrs
   }
 
   # Allow all outbound requests (package downloads etc.)

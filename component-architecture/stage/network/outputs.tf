@@ -32,3 +32,8 @@ output "server_port" {
   description = "Port httpd listens on. Single source of truth for ALB, cluster and single instance."
   value       = var.server_port
 }
+
+output "client_cidr" {
+  description = "Public IP of the machine that ran the last apply, as allowed in the security groups"
+  value       = local.client_cidr
+}
