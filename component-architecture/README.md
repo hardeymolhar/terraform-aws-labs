@@ -235,11 +235,12 @@ Instead, each backend sets `use_lockfile = true` ([`backends.tf`](stage/network/
 Terraform 1.10+ then takes the lock by writing a `.tflock` object next to the
 state, and S3 only accepts that write if no lock exists yet.
 
-**Proof it works:** top, `terraform destroy` is running and holds the lock.
-Bottom, a second `terraform plan` on the same component is refused (S3 returns
-`412 PreconditionFailed`), and Terraform reports who holds the lock and why.
+**Proof it works:** in the terminal, `terraform destroy` starts on `stage/network`
+and holds the lock. While it runs, a second `terraform plan` on the same
+component is refused (S3 returns `412 PreconditionFailed`), and Terraform
+reports who holds the lock and why. <sub>(Public IPs in the plan output are blurred.)</sub>
 
-![Terminal: terraform destroy is still running on stage/network; a second terraform plan fails with "Error acquiring the state lock", showing the lock ID, the state path, Operation OperationTypeApply and who holds it](../docs/images/state-lock-poc.gif)
+![Editor with the terminal below: terraform destroy runs on stage/network; a second terraform plan fails with "Error acquiring the state lock", showing the lock ID, the state path, Operation OperationTypeApply and who holds it](../docs/images/state-lock-poc-full.gif)
 
 For whoever runs the code, a clash fails fast with a clear message instead of
 silently overwriting someone's changes, and there is no lock table to
