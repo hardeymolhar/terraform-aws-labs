@@ -238,7 +238,7 @@ state, and S3 only accepts that write if no lock exists yet.
 **Proof it works:** in the terminal, `terraform destroy` starts on `stage/network`
 and holds the lock. While it runs, a second `terraform plan` on the same
 component is refused (S3 returns `412 PreconditionFailed`), and Terraform
-reports who holds the lock and why. <sub>(Public IPs in the plan output are blurred.)</sub>
+reports who holds the lock and why.
 
 ![Editor with the terminal below: terraform destroy runs on stage/network; a second terraform plan fails with "Error acquiring the state lock", showing the lock ID, the state path, Operation OperationTypeApply and who holds it](../docs/images/state-lock-poc-full.gif)
 
